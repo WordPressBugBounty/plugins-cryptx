@@ -3,8 +3,8 @@ Contributors: d3395
 Donate link: https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=4026696
 Tags: antispam, mail, spam protection, email encryption, privacy
 Requires at least: 6.7
-Tested up to: 7.1
-Stable tag: 4.2.1
+Tested up to: 7.2
+Stable tag: 4.2.2
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -128,6 +128,15 @@ Yes, you can enable the meta box feature to control encryption on individual pos
 For more information, visit the [Plugin Homepage](http://weber-nrw.de/wordpress/cryptx/ "Plugin Homepage")
 
 == Changelog ==
+= 4.2.2 =
+* **Fixed** email addresses with letters outside ASCII, such as josé@café.fr or müller@exämple.de, were not recognised and stayed readable in the page in every mode. They are now found, linked and protected like any other address. Text in quotation marks or brackets next to an address is not taken for part of it
+* **Fixed** a mailto link to such an address was changed on the way: "jürgen@bücher.de" became "jrgen@bcher.de" inside the encrypted link, so the link opened a message to an address that does not exist. The address now arrives as written
+* **Fixed** with the compatible (legacy) encryption, links to addresses with letters outside ASCII decoded to the wrong characters. They are now encoded per character, as the script that decodes them reads them. Characters the legacy method cannot carry, such as Chinese or Japanese ones, are encrypted the secure way instead
+* **Fixed** the obfuscated link text and picture titles garbled letters outside ASCII
+* **Fixed** a deprecation notice under PHP 8.5 in the encryption code: a function that expects a single byte was handed more than one. The encrypted output is unchanged
+* **Fixed** a deprecation notice under PHP 8.6 caused by the name of a private constant in the REST class. Routes and permissions are unchanged
+* tested with WordPress 7.0, 7.1 and 7.2 (RC3), each under PHP 8.1 to 8.6; "Tested up to" is now 7.2. The minimum requirements stay as they were: WordPress 6.7 and PHP 8.1
+
 = 4.2.1 =
 * **Fixed** with the JavaScript variant switched on, the script is now delivered on every page, not only on pages that themselves carry a protected address. Themes that exchange page content in the browser without rebuilding the document -- swup.js and other client-side routers work that way -- brought protected links onto the screen for which no click handler had ever been loaded. Those links did nothing at all until the visitor reloaded the page in full. It has been that way since 4.0.12, when delivery was made conditional on the page at hand
 * **Fixed** the same for the stylesheet with "Instead of the address, show" set to one of the picture options: `css/cryptx.css` is now delivered as soon as a picture variant is configured, so a link that reaches the browser after the page was built is still shown at the right size

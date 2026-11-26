@@ -58,10 +58,75 @@ final class Exposure
         '[_a-zA-Z0-9-+]+(\.[_a-zA-Z0-9-+]+)*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*(\.[a-zA-Z]{2,})';
 
     /**
+     * The same shape with letters, digits and combining marks of any script.
+     *
+     * "josé@café.fr" and "müller@exämple.de" are addresses, and the ASCII form
+     * above does not see them: they stood in the page in plain text in every
+     * mode. This form needs the "u" modifier, which in turn makes PCRE refuse a
+     * subject that is not valid UTF-8 -- see unicodeOrAscii() for what then
+     * happens. Punctuation, quotation marks and emoji are NOT part of it, so
+     * a typographic quote in front of an address is not swallowed into it.
+     *
+     * Same three groups as ADDRESS_EXPRESSION; callers refer to them by number.
+     */
+    public const ADDRESS_EXPRESSION_UNICODE =
+        '[_\p{L}\p{N}\p{M}+-]+(\.[_\p{L}\p{N}\p{M}+-]+)*@[\p{L}\p{N}\p{M}-]+(\.[\p{L}\p{N}\p{M}-]+)*(\.\p{L}{2,})';
+
+    /**
      * The pattern the plugin itself uses to find addresses, turned against its
      * own output.
      */
     private const ADDRESS_PATTERN = '/' . self::ADDRESS_EXPRESSION . '/';
+
+    private const ADDRESS_PATTERN_UNICODE = '/' . self::ADDRESS_EXPRESSION_UNICODE . '/u';
+
+    /**
+     * Runs a PCRE call with the Unicode form first and the ASCII form if the
+     * subject is not valid UTF-8.
+     *
+     * Content in a database that was once Latin-1 does exist. With the "u"
+     * modifier every preg_* call on it fails, and every caller in this plugin
+     * answers a failure by handing the content back untouched -- the page
+     * would go out with its addresses readable. The ASCII form is what the
+     * plugin used before, so the fallback is "as protected as it ever was".
+     *
+     * @param callable(bool): mixed $run Receives true for the Unicode form.
+     *
+     * @return mixed What $run returned; null/false only if both forms failed.
+     */
+    public static function unicodeOrAscii(callable $run)
+    {
+        $result = $run(true);
+
+        if (($result === null || $result === false) && preg_last_error() === PREG_BAD_UTF8_ERROR) {
+            return $run(false);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Whether a whole string is one address, letters of any script allowed.
+     *
+     * isAddress() stays ASCII: the block editor checks the same value with a
+     * pattern of its own in JavaScript, and the two have to agree. This one is
+     * for the places that only ever see what the filters already found -- the
+     * picture token and the picture endpoint -- and which would otherwise
+     * refuse an address the filters had just accepted, leaving a broken image.
+     *
+     * @param string $value The candidate.
+     *
+     * @return bool True if it is one address from first to last character.
+     */
+    public static function isAnyAddress(string $value): bool
+    {
+        return (bool) self::unicodeOrAscii(
+            static fn(bool $unicode) => preg_match(
+                '/^' . ($unicode ? self::ADDRESS_EXPRESSION_UNICODE : self::ADDRESS_EXPRESSION) . ($unicode ? '$/Du' : '$/D'),
+                $value
+            )
+        );
+    }
 
     /**
      * Everything invisible that a paste can drag along.
@@ -85,13 +150,20 @@ final class Exposure
      */
     public static function of(string $markup): string
     {
-        if (preg_match(self::ADDRESS_PATTERN, $markup)) {
+        $found = static fn(string $subject): bool => (bool) self::unicodeOrAscii(
+            static fn(bool $unicode) => preg_match(
+                $unicode ? self::ADDRESS_PATTERN_UNICODE : self::ADDRESS_PATTERN,
+                $subject
+            )
+        );
+
+        if ($found($markup)) {
             return self::PLAIN;
         }
 
         $decoded = html_entity_decode($markup, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
-        if (preg_match(self::ADDRESS_PATTERN, $decoded)) {
+        if ($found($decoded)) {
             return self::ENCODED;
         }
 

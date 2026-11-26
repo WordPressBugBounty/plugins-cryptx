@@ -892,7 +892,7 @@ final class CryptX
             // proxy that did deliver the encoded form.
             $decoded = html_entity_decode($requested, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
-            if (!Exposure::isAddress($decoded)) {
+            if (!Exposure::isAnyAddress($decoded)) {
                 return;
             }
 
@@ -900,9 +900,14 @@ final class CryptX
         }
 
         // Whichever way it arrived, this is the bound that matters: it is what
-        // gets drawn, and therefore what sizes the canvas. Exposure::isAddress()
+        // gets drawn, and therefore what sizes the canvas. Exposure::isAnyAddress()
         // has no length limit of its own.
         $msg = substr($msg, 0, self::MAX_IMAGE_TEXT_LENGTH);
+
+        // A byte limit can cut a letter in half; a half letter is not text.
+        while ($msg !== '' && !preg_match('//u', $msg)) {
+            $msg = substr($msg, 0, -1);
+        }
 
         $size = (int) (self::$cryptXOptions['c2i_fontSize'] ?? 10);
         $size = max(1, min(96, $size));
@@ -1115,9 +1120,15 @@ final class CryptX
      */
     private function replaceEmailWithLinkText(string $content): string
     {
-        $emailPattern = "/([_a-zA-Z0-9-+]+(\.[_a-zA-Z0-9-+]+)*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*(\.[a-zA-Z]{2,}))/i";
-
-        $result = preg_replace_callback($emailPattern, [$this, 'encodeEmailToLinkText'], $content);
+        $result = Exposure::unicodeOrAscii(
+            fn(bool $unicode) => preg_replace_callback(
+                $unicode
+                    ? '/(' . Exposure::ADDRESS_EXPRESSION_UNICODE . ')/iu'
+                    : '/([_a-zA-Z0-9-+]+(\.[_a-zA-Z0-9-+]+)*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*(\.[a-zA-Z]{2,}))/i',
+                [$this, 'encodeEmailToLinkText'],
+                $content
+            )
+        );
 
         // On a PCRE error -- a backtrack or recursion limit on unusually large
         // or awkward content -- preg_* returns null. Handing that back would
@@ -1152,7 +1163,7 @@ final class CryptX
                 self::$imageCounter++;
                 break;
             case 4:
-                $text = antispambot($Match[1]);
+                $text = $this->obfuscateText($Match[1]);
                 break;
             case 5:
                 $text = $this->getImageFromText($Match);
@@ -1216,21 +1227,29 @@ final class CryptX
         $store = [];
         $prefix = $this->maskingPrefix('keep');
 
-        $masked = preg_replace_callback(
-            '/[_a-zA-Z0-9-+]+(\.[_a-zA-Z0-9-+]+)*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*(\.[a-zA-Z]{2,})/',
-            function (array $match) use (&$store, $prefix): string {
-                if (!$this->isAddressExempt($match[0])) {
-                    return $match[0];
-                }
+        $mask = function (array $match) use (&$store, $prefix): string {
+            if (!$this->isAddressExempt($match[0])) {
+                return $match[0];
+            }
 
-                $store[] = $match[0];
+            $store[] = $match[0];
 
-                // No "@" in the token, so none of the address patterns can see
-                // it, and no square brackets, so a shortcode cannot be torn
-                // apart by it either.
-                return sprintf('<!--%s:%d-->', $prefix, count($store) - 1);
-            },
-            $content
+            // No "@" in the token, so none of the address patterns can see
+            // it, and no square brackets, so a shortcode cannot be torn
+            // apart by it either.
+            return sprintf('<!--%s:%d-->', $prefix, count($store) - 1);
+        };
+
+        $masked = Exposure::unicodeOrAscii(
+            static function (bool $unicode) use ($mask, $content) {
+                return preg_replace_callback(
+                    $unicode
+                        ? '/' . Exposure::ADDRESS_EXPRESSION_UNICODE . '/u'
+                        : '/[_a-zA-Z0-9-+]+(\.[_a-zA-Z0-9-+]+)*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*(\.[a-zA-Z]{2,})/',
+                    $mask,
+                    $content
+                );
+            }
         );
 
         if ($masked === null) {
@@ -1379,7 +1398,7 @@ final class CryptX
                 '<img src="%s" class="cryptxImage" alt="%s" title="%s" />',
                 esc_url(self::$cryptXOptions['alt_linkimage']),
                 esc_attr($title),
-                esc_attr(antispambot($title))
+                esc_attr($this->obfuscateText($title))
         );
     }
 
@@ -1402,7 +1421,7 @@ final class CryptX
                 esc_url($img_url),
                 self::$imageCounter,
                 esc_attr($title),
-                esc_attr(antispambot($title))
+                esc_attr($this->obfuscateText($title))
         );
     }
 
@@ -1438,7 +1457,13 @@ final class CryptX
             'cryptx'
         );
 
-        $token = ImageToken::mint($address);
+        // The shipped fonts draw Latin, Greek, Cyrillic, Hebrew and Arabic.
+        // Han, Kana and Hangul come out as empty boxes -- a picture nobody can
+        // read, in place of a link that works. No token sends it down the
+        // text-label road below instead.
+        $token = preg_match('/[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]/u', $address) === 1
+            ? ''
+            : ImageToken::mint($address);
 
         if ($token === '') {
             // No token, no picture. Three answers were possible and two are
@@ -1603,19 +1628,206 @@ final class CryptX
         $inputString = str_replace("&", "&", $inputString);
         $crypt = '';
 
-        for ($i = 0; $i < strlen($inputString); $i++) {
+        foreach (self::legacyCodeUnits($inputString) as $codeUnit) {
             do {
                 $salt = wp_rand(0, 3);
-                $asciiValue = ord(substr($inputString, $i)) + $salt;
+                $asciiValue = $codeUnit + $salt;
                 if (8364 <= $asciiValue) {
                     $asciiValue = 128;
                 }
             } while (in_array($asciiValue, self::ASCII_VALUES_BLACKLIST));
 
-            $crypt .= $salt . chr($asciiValue);
+            // The value as a CHARACTER, not as a byte: chr() would hand
+            // anything from 128 up to the page as a lone byte that is not
+            // valid UTF-8, and esc_attr() turns such a string into nothing.
+            // For 0..127 the two are the same byte.
+            $crypt .= $salt . self::utf8Character($asciiValue);
         }
 
         return $crypt;
+    }
+
+    /**
+     * The steps the legacy algorithm takes through a string: one per UTF-16
+     * code unit, which is what charCodeAt() in cryptx.js walks over when it
+     * decodes. Walking the bytes instead -- as this class did until 4.2.2 --
+     * turned "ü" into two characters, so a link to "jürgen@bücher.de" opened a
+     * message to "jÃ¼rgen@bÃ¼cher.de".
+     *
+     * @param string $text The text to encode.
+     *
+     * @return int[] One value per step.
+     */
+    private static function legacyCodeUnits(string $text): array
+    {
+        $characters = preg_match('/[^\x00-\x7F]/', $text) ? preg_split('//u', $text, -1, PREG_SPLIT_NO_EMPTY) : false;
+
+        // Plain ASCII, or not valid UTF-8: the bytes, exactly as before.
+        if ($characters === false) {
+            return array_values(unpack('C*', $text) ?: []);
+        }
+
+        $units = [];
+
+        foreach ($characters as $character) {
+            $codePoint = self::utf8CodePoint($character);
+
+            if ($codePoint > 0xFFFF) {
+                $codePoint -= 0x10000;
+                $units[] = 0xD800 | ($codePoint >> 10);
+                $units[] = 0xDC00 | ($codePoint & 0x3FF);
+            } else {
+                $units[] = $codePoint;
+            }
+        }
+
+        return $units;
+    }
+
+    /**
+     * The code point of one UTF-8 character, and the reverse below. Written out
+     * because mbstring is a recommendation of WordPress, not a requirement, and
+     * mb_ord() / mb_chr() are not among the functions WordPress supplies when
+     * it is missing -- a fatal error on exactly the hosts that cannot afford one.
+     *
+     * @param string $character One valid UTF-8 character.
+     *
+     * @return int Its code point.
+     */
+    private static function utf8CodePoint(string $character): int
+    {
+        $bytes = array_values(unpack('C*', $character) ?: [0]);
+        $first = $bytes[0];
+
+        if ($first < 0x80) {
+            return $first;
+        }
+
+        if ($first < 0xE0) {
+            return (($first & 0x1F) << 6) | ($bytes[1] & 0x3F);
+        }
+
+        if ($first < 0xF0) {
+            return (($first & 0x0F) << 12) | (($bytes[1] & 0x3F) << 6) | ($bytes[2] & 0x3F);
+        }
+
+        return (($first & 0x07) << 18) | (($bytes[1] & 0x3F) << 12) | (($bytes[2] & 0x3F) << 6) | ($bytes[3] & 0x3F);
+    }
+
+    /**
+     * One code point below U+10000 as UTF-8.
+     *
+     * @param int $codePoint The code point.
+     *
+     * @return string The character.
+     */
+    private static function utf8Character(int $codePoint): string
+    {
+        if ($codePoint < 0x80) {
+            return chr($codePoint);
+        }
+
+        if ($codePoint < 0x800) {
+            return chr(0xC0 | ($codePoint >> 6)) . chr(0x80 | ($codePoint & 0x3F));
+        }
+
+        return chr(0xE0 | ($codePoint >> 12)) . chr(0x80 | (($codePoint >> 6) & 0x3F)) . chr(0x80 | ($codePoint & 0x3F));
+    }
+
+    /**
+     * Whether the legacy algorithm can carry this text at all.
+     *
+     * It has two limits, both inherited from the JavaScript it has to agree
+     * with: a value from 8364 up is replaced by 128 (the euro sign of the old
+     * Windows code page), so Kana, Hangul and Han characters cannot survive the
+     * round trip; and a surrogate half cannot be written as a character. Text
+     * with such a character is encrypted the secure way instead -- every link
+     * says in data-cxm which way it was made, so mixing the two is safe.
+     *
+     * @param string $text The text to encode.
+     *
+     * @return bool False when the legacy algorithm would corrupt it.
+     */
+    private static function legacyCanEncode(string $text): bool
+    {
+        foreach (self::legacyCodeUnits($text) as $codeUnit) {
+            if ($codeUnit >= 8361) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * What sanitize_email() would make of an address, without its blindness to
+     * letters outside ASCII.
+     *
+     * sanitize_email() strips every character it does not know: "jürgen@bücher.de"
+     * came out as "jrgen@bcher.de" -- a different address, which the link then
+     * opened. Nothing about that was visible on the page.
+     *
+     * An address with such letters is judged by a copy of itself in which each
+     * of them is an "x": if sanitize_email() leaves that copy alone, the
+     * structure is acceptable and the original is returned. Anything else
+     * takes the old road, so an address without such letters -- and one with
+     * characters that are not letters at all -- behaves exactly as before.
+     *
+     * @param string $address The address as written, without a query.
+     *
+     * @return string The address to encrypt, or "" if there is none.
+     */
+    private function sanitizeMailtoAddress(string $address): string
+    {
+        $asciiOnly = sanitize_email($address);
+
+        if (!preg_match('/[^\x00-\x7F]/', $address)) {
+            return $asciiOnly;
+        }
+
+        $stand = preg_replace('/(?![\x00-\x7F])[\p{L}\p{N}\p{M}]/u', 'x', $address);
+
+        if ($stand !== null && sanitize_email($stand) === $stand) {
+            return $address;
+        }
+
+        return $asciiOnly;
+    }
+
+    /**
+     * antispambot() for text that may contain letters outside ASCII.
+     *
+     * The core function walks bytes and writes each as an entity or leaves it:
+     * for "ü" that is either "&#195;&#188;" (two characters, "Ã¼") or one raw
+     * byte of two, so the text came out as mojibake in a random half of the
+     * cases. Here every character is either one entity or itself. Text without
+     * such a character goes through the core function, unchanged.
+     *
+     * @param string $text The text to obfuscate.
+     *
+     * @return string The obfuscated text.
+     */
+    private function obfuscateText(string $text): string
+    {
+        $characters = preg_match('/[^\x00-\x7F]/', $text) ? preg_split('//u', $text, -1, PREG_SPLIT_NO_EMPTY) : false;
+
+        if ($characters === false) {
+            return antispambot($text);
+        }
+
+        $obfuscated = '';
+
+        foreach ($characters as $character) {
+            // The "@" always, as in the core function. Left readable now and
+            // then, it gave the next stage something that looks like the
+            // middle of an address -- "é@c" -- and that stage wrapped it in a
+            // second link or a second round of encoding.
+            $obfuscated .= $character === '@' || wp_rand(0, 1) === 0
+                ? '&#' . self::utf8CodePoint($character) . ';'
+                : $character;
+        }
+
+        return $obfuscated;
     }
 
     /**
@@ -1668,7 +1880,6 @@ final class CryptX
             return $content;
         }
 
-        $emailPattern = "[_a-zA-Z0-9-+]+(\\.[_a-zA-Z0-9-+]+)*@[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*(\\.[a-zA-Z]{2,})";
         $linkPattern = "<a href=\"mailto:\\2\">\\2</a>";
         // Two widenings, both from the same report. The patterns after ">"
         // required a "<" or whitespace to follow, so an address that ended the
@@ -1684,17 +1895,24 @@ final class CryptX
         // stage still swapped the address for the configured link text, so the
         // address vanished from the page without anything working taking its
         // place.
-        $src = [
-                "/([\\s])($emailPattern)/si",
-                "/([>;])($emailPattern)(<)/si",
-                "/(\\()($emailPattern)(\\))/si",
-                "/([>;])($emailPattern)([\\s])/si",
-                "/([\\s])($emailPattern)(<)/si",
-                "/([>;])($emailPattern)$/si",
-                "/^($emailPattern)/si",
+        $patternsFor = static function (bool $unicode): array {
+            $emailPattern = $unicode
+                ? Exposure::ADDRESS_EXPRESSION_UNICODE
+                : "[_a-zA-Z0-9-+]+(\\.[_a-zA-Z0-9-+]+)*@[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*(\\.[a-zA-Z]{2,})";
+            $flags = $unicode ? 'siu' : 'si';
+
+            return [
+                "/([\\s])($emailPattern)/$flags",
+                "/([>;])($emailPattern)(<)/$flags",
+                "/(\\()($emailPattern)(\\))/$flags",
+                "/([>;])($emailPattern)([\\s])/$flags",
+                "/([\\s])($emailPattern)(<)/$flags",
+                "/([>;])($emailPattern)$/$flags",
+                "/^($emailPattern)/$flags",
                 "/(<a[^>]*>)<a[^>]*>/",
                 "/(<\\/A>)<\\/A>/i"
-        ];
+            ];
+        };
         $tar = [
                 "\\1$linkPattern",
                 "\\1$linkPattern\\6",
@@ -1707,15 +1925,17 @@ final class CryptX
                 "\\1"
         ];
 
-        return $this->withShortcodesProtected($content, function (string $masked) use ($src, $tar): string {
+        return $this->withShortcodesProtected($content, function (string $masked) use ($patternsFor, $tar): string {
             // Exempt addresses are set aside for the duration. The eight
             // patterns below are a preg_replace, not a callback, so there is no
             // per-match decision to hook into -- and rewriting that machinery
             // to get one would risk far more than it buys.
             return $this->withExemptAddressesProtected(
                 $masked,
-                static function (string $inner) use ($src, $tar): string {
-                    $result = preg_replace($src, $tar, $inner);
+                static function (string $inner) use ($patternsFor, $tar): string {
+                    $result = Exposure::unicodeOrAscii(
+                        static fn(bool $unicode) => preg_replace($patternsFor($unicode), $tar, $inner)
+                    );
 
                     // Same reasoning as elsewhere: a PCRE failure yields null,
                     // and handing that on would silently empty the page.
@@ -2575,7 +2795,7 @@ final class CryptX
         $rawAddress = $queryPosition === false ? $rawTarget : substr($rawTarget, 0, $queryPosition);
         $rawQuery = $queryPosition === false ? '' : substr($rawTarget, $queryPosition + 1);
 
-        $emailAddress = sanitize_email($rawAddress);
+        $emailAddress = $this->sanitizeMailtoAddress($rawAddress);
 
         if (strpos($emailAddress, '@') === self::NOT_FOUND) {
             return $originalValue;
@@ -2606,8 +2826,8 @@ final class CryptX
             $password = '';
 
             // Determine which encryption method to use
-            if ($encryptionMode === 'secure' &&
-                    $this->config->isSecureEncryptionEnabled() &&
+            if ((($encryptionMode === 'secure' && $this->config->isSecureEncryptionEnabled())
+                        || !self::legacyCanEncode($mailtoTarget)) &&
                     class_exists('CryptX\SecureEncryption')) {
 
                 // Use modern AES-256-GCM encryption
@@ -2682,7 +2902,7 @@ final class CryptX
         } else {
             // Fallback to antispambot if JavaScript is not enabled
             $return = str_ireplace('mailto:' . $rawTarget,
-                    antispambot('mailto:' . $mailtoTarget), $return);
+                    $this->obfuscateText('mailto:' . $mailtoTarget), $return);
         }
 
         // Add CSS attributes if specified

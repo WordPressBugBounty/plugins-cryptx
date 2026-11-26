@@ -85,7 +85,7 @@ final class ImageToken
      * address up to 32 characters looks alike, then every one up to 64.
      *
      * NUL is the padding byte, and unambiguous here because an address can
-     * never contain one -- Exposure::isAddress() would reject it.
+     * never contain one -- Exposure::isAnyAddress() would reject it.
      */
     private const PAD_TO = 32;
 
@@ -199,7 +199,7 @@ final class ImageToken
 
             // Belt and braces, and cheap: only addresses were ever minted, so
             // anything else means the secret leaked or the construction changed.
-            if (Exposure::isAddress($address)) {
+            if (Exposure::isAnyAddress($address)) {
                 return $address;
             }
         }

@@ -1,6 +1,6 @@
 {
   "name": "cryptx",
-  "version": "4.2.1",
+  "version": "4.2.2",
   "description": "Build setup for the CryptX settings screen and the editor block. React and the component library come from WordPress itself, so only this plugin's own code is bundled.",
   "private": true,
   "license": "GPL-2.0-or-later",

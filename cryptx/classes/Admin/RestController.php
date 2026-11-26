@@ -21,7 +21,7 @@ use WP_REST_Server;
  */
 final class RestController
 {
-    private const NAMESPACE = 'cryptx/v1';
+    private const REST_NAMESPACE = 'cryptx/v1';
 
     /**
      * Hooks the routes in.
@@ -40,7 +40,7 @@ final class RestController
      */
     public function registerRoutes(): void
     {
-        register_rest_route(self::NAMESPACE, '/settings', [
+        register_rest_route(self::REST_NAMESPACE, '/settings', [
             [
                 'methods' => WP_REST_Server::READABLE,
                 'callback' => [$this, 'getSettings'],
@@ -59,7 +59,7 @@ final class RestController
             ],
         ]);
 
-        register_rest_route(self::NAMESPACE, '/preview', [
+        register_rest_route(self::REST_NAMESPACE, '/preview', [
             'methods' => WP_REST_Server::CREATABLE,
             'callback' => [$this, 'getPreview'],
             'permission_callback' => [$this, 'checkPermission'],
@@ -71,13 +71,13 @@ final class RestController
             ],
         ]);
 
-        register_rest_route(self::NAMESPACE, '/settings/reset', [
+        register_rest_route(self::REST_NAMESPACE, '/settings/reset', [
             'methods' => WP_REST_Server::CREATABLE,
             'callback' => [$this, 'resetSettings'],
             'permission_callback' => [$this, 'checkPermission'],
         ]);
 
-        register_rest_route(self::NAMESPACE, '/secrets/rotate', [
+        register_rest_route(self::REST_NAMESPACE, '/secrets/rotate', [
             'methods' => WP_REST_Server::CREATABLE,
             'callback' => [$this, 'rotateSecrets'],
             'permission_callback' => [$this, 'checkPermission'],
@@ -87,7 +87,7 @@ final class RestController
         // defaults a new site starts with, which is a network administrator's
         // decision and not a site administrator's.
         if (is_multisite()) {
-            register_rest_route(self::NAMESPACE, '/network-defaults', [
+            register_rest_route(self::REST_NAMESPACE, '/network-defaults', [
                 [
                     'methods' => WP_REST_Server::READABLE,
                     'callback' => [$this, 'getNetworkDefaults'],
@@ -107,7 +107,7 @@ final class RestController
             ]);
         }
 
-        register_rest_route(self::NAMESPACE, '/changelog', [
+        register_rest_route(self::REST_NAMESPACE, '/changelog', [
             'methods' => WP_REST_Server::READABLE,
             'callback' => [$this, 'getChangelog'],
             'permission_callback' => [$this, 'checkPermission'],
