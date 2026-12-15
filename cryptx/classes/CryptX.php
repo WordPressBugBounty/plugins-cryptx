@@ -326,6 +326,17 @@ final class CryptX
         $activeFilters = $this->config->getActiveFilters();
 
         if (function_exists('wp_is_block_theme') && wp_is_block_theme()) {
+            // Before every other CryptX filter on the block, so that nothing
+            // downstream ever sees a shortcode a visitor wrote.
+            add_filter('render_block', [$this, 'neutralizeShortcodesInVisitorBlocks'], 1, 2);
+
+            // And at the source, for the blocks that list does not name: the
+            // avatar block puts the author's name into an alt attribute and
+            // the latest-comments block prints name and excerpt, and every
+            // block a third party writes for comments will do the same.
+            add_filter('get_comment_author', [$this, 'neutralizeShortcodesInVisitorText'], 1);
+            add_filter('get_comment_excerpt', [$this, 'neutralizeShortcodesInVisitorText'], 1);
+
             $activeFilters = array_map(
                     fn($value) => $value === 'the_content' ? 'render_block' : $value,
                     $activeFilters
@@ -517,6 +528,86 @@ final class CryptX
      * @param array $attributes The array of attributes, potentially encoded.
      * @return array The array of decoded attributes with the 'encoded' key removed if present.
      */
+    /**
+     * Makes a [cryptx] shortcode in visitor-written block output inert.
+     *
+     * WordPress never expands shortcodes in a comment, but on a block theme
+     * CryptX expands them in every block it sees (see withShortcodesProtected()),
+     * and the comment blocks are blocks. A shortcode is a way to set options,
+     * and the person who writes a comment is nobody the site owner has ever
+     * vetted: 4.2.2 let a comment carry a "[cryptx css_class=...]" all the way
+     * into the page.
+     *
+     * The opening bracket is written as an entity rather than doubled, because
+     * the block that holds the comments is itself a block, and so is every block
+     * around that one -- each of them is filtered in turn, each over the output
+     * of the one inside. A mark that only the innermost filter honoured would be
+     * gone by the time the outer ones ran; an entity is plain text to all of
+     * them and still shows as "[" in the browser.
+     *
+     * The address inside is not affected: it is no longer behind a shortcode, so
+     * it is found and obfuscated like any other address.
+     *
+     * @param mixed $content The rendered block.
+     * @param mixed $block The parsed block.
+     *
+     * @return mixed The block output, with the shortcode defused where it was
+     *               written by a visitor.
+     */
+    public function neutralizeShortcodesInVisitorBlocks($content, $block = null)
+    {
+        if (!is_string($content) || stripos($content, '[') === false) {
+            return $content;
+        }
+
+        $name = is_array($block) ? (string) ($block['blockName'] ?? '') : '';
+
+        // The blocks that show what a visitor wrote. A list is a weaker
+        // defence than the source filters below -- it only knows the blocks
+        // that exist today -- and is kept because it is the one that also
+        // covers the comment text itself, which has no filter of its own on
+        // this path.
+        foreach (['core/comment', 'core/avatar', 'core/latest-comments'] as $prefix) {
+            if (strpos($name, $prefix) === 0) {
+                return $this->defuseShortcodes($content);
+            }
+        }
+
+        return $content;
+    }
+
+    /**
+     * The same, for a comment's author name or excerpt, where they are read.
+     *
+     * Only on the public side: in the admin the name is something the site
+     * owner is meant to see as it was written, and nothing there expands a
+     * shortcode.
+     *
+     * @param mixed $text The author name or the excerpt.
+     *
+     * @return mixed The text, with the shortcode defused.
+     */
+    public function neutralizeShortcodesInVisitorText($text)
+    {
+        if (!is_string($text) || is_admin() || stripos($text, '[') === false) {
+            return $text;
+        }
+
+        return $this->defuseShortcodes($text);
+    }
+
+    /**
+     * Writes the opening bracket of every [cryptx] tag as an entity.
+     *
+     * @param string $text The text.
+     *
+     * @return string The text.
+     */
+    private function defuseShortcodes(string $text): string
+    {
+        return preg_replace('/\[(\/?)(cryptx\b)/i', '&#91;$1$2', $text) ?? $text;
+    }
+
     /**
      * Runs a processing step with unexpanded [cryptx] shortcodes masked out.
      *
@@ -3026,7 +3117,12 @@ final class CryptX
     {
         return $this->rewriteOpeningAnchorTag(
                 $html,
-                static fn(string $tag): string => preg_replace('/(\s*\/?>)$/', $attributes . '$1', $tag, 1) ?? $tag
+                static fn(string $tag): string => preg_replace_callback(
+                        '/(\s*\/?>)$/',
+                        static fn(array $m): string => $attributes . $m[1],
+                        $tag,
+                        1
+                ) ?? $tag
         );
     }
 
@@ -3053,16 +3149,28 @@ final class CryptX
                     // word -- and it holds no matter which attribute comes
                     // first, which the greedy and the lazy variant each got
                     // wrong in one of the two orders.
+                    //
+                    // The value goes in through a callback, never into the
+                    // replacement string: in a replacement "$2" and "\1" are
+                    // back-references, esc_attr() leaves both alone, and a
+                    // visitor-written "$2" became the closing quote of the
+                    // class attribute -- everything after it, attributes of
+                    // their choosing. That was 4.2.2's stored XSS.
                     if (preg_match('/(?:^|\s)class\s*=\s*(["\'])(.*?)\1/i', $tag)) {
-                        return preg_replace(
+                        return preg_replace_callback(
                                 '/((?:^|\s)class\s*=\s*(["\']))(.*?)\2/i',
-                                '$1$3 ' . $class . '$2',
+                                static fn(array $m): string => $m[1] . $m[3] . ' ' . $class . $m[2],
                                 $tag,
                                 1
                         ) ?? $tag;
                     }
 
-                    return preg_replace('/(\s*\/?>)$/', ' class="' . $class . '"$1', $tag, 1) ?? $tag;
+                    return preg_replace_callback(
+                            '/(\s*\/?>)$/',
+                            static fn(array $m): string => ' class="' . $class . '"' . $m[1],
+                            $tag,
+                            1
+                    ) ?? $tag;
                 }
         );
     }
@@ -3116,15 +3224,20 @@ final class CryptX
                 function (string $tag) use ($id): string {
                     // Same reasoning as in addClassToAnchor().
                     if (preg_match('/(?:^|\s)id\s*=\s*(["\'])(.*?)\1/i', $tag)) {
-                        return preg_replace(
+                        return preg_replace_callback(
                                 '/((?:^|\s)id\s*=\s*(["\']))(.*?)\2/i',
-                                '$1$3 ' . $id . '$2',
+                                static fn(array $m): string => $m[1] . $m[3] . ' ' . $id . $m[2],
                                 $tag,
                                 1
                         ) ?? $tag;
                     }
 
-                    return preg_replace('/(\s*\/?>)$/', ' id="' . $id . '"$1', $tag, 1) ?? $tag;
+                    return preg_replace_callback(
+                            '/(\s*\/?>)$/',
+                            static fn(array $m): string => ' id="' . $id . '"' . $m[1],
+                            $tag,
+                            1
+                    ) ?? $tag;
                 }
         );
     }

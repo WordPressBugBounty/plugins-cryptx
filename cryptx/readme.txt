@@ -4,7 +4,7 @@ Donate link: https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_i
 Tags: antispam, mail, spam protection, email encryption, privacy
 Requires at least: 6.7
 Tested up to: 7.2
-Stable tag: 4.2.2
+Stable tag: 4.2.3
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -128,6 +128,11 @@ Yes, you can enable the meta box feature to control encryption on individual pos
 For more information, visit the [Plugin Homepage](http://weber-nrw.de/wordpress/cryptx/ "Plugin Homepage")
 
 == Changelog ==
+= 4.2.3 =
+* **Security Fix** a visitor could place script code in a page without any account: on block themes a comment containing a [cryptx] shortcode with a crafted "css_class" or "css_id" attribute was expanded, and the value broke out of the link's attribute. Both parts are closed: attribute values are now written as plain text, and shortcodes in comments, comment authors' names, the avatar and the latest-comments block are no longer run. Shortcodes written by editors work as before. Reported through Wordfence
+* **Fixed** the key that travels with a link was altered if it contained the character combinations "$1" or "\1"
+* tested with WordPress 7.0, 7.1 and 7.2, each under PHP 8.1 to 8.6. The minimum requirements stay as they were: WordPress 6.7 and PHP 8.1
+
 = 4.2.2 =
 * **Fixed** email addresses with letters outside ASCII, such as josé@café.fr or müller@exämple.de, were not recognised and stayed readable in the page in every mode. They are now found, linked and protected like any other address. Text in quotation marks or brackets next to an address is not taken for part of it
 * **Fixed** a mailto link to such an address was changed on the way: "jürgen@bücher.de" became "jrgen@bcher.de" inside the encrypted link, so the link opened a message to an address that does not exist. The address now arrives as written
@@ -388,6 +393,9 @@ For more information, visit the [Plugin Homepage](http://weber-nrw.de/wordpress/
 * Add Option to disable CryptX on single post/page
 
 == Upgrade Notice ==
+
+= 4.2.3 =
+Security fix: on block themes a visitor's comment could inject script code into the page. Update now. If you use a page cache, empty it afterwards.
 
 = 4.2.1 =
 Fixes protected links that did nothing on themes which exchange page content in the browser. Nothing to do -- unless you run a full-page cache: empty it, because pages stored before the update do not carry the script yet and stay broken until the cache turns over.
